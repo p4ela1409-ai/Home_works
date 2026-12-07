@@ -1,0 +1,326 @@
+@echo off
+chcp 65001 > nul
+setlocal enabledelayedexpansion
+
+REM ============================================================================
+REM Скрипт аудита системы и проверки ПО
+REM ПРАКТИЧЕСКАЯ РАБОТА 8. ЧАСТЬ 2 - Анализ и рекомендации
+REM ============================================================================
+
+REM Переменные для хранения информации
+set "report_file=pc_report.txt"
+set "temp_apps_file=apps_list.txt"
+set "base_apps_found=0"
+set "extra_apps_found=0"
+set "recommendations_count=0"
+
+REM ============================================================================
+REM ПОДПРОГРАММА ЛОГИРОВАНИЯ - вывод в консоль и в файл
+REM ============================================================================
+:log
+REM Параметр: %1 - текст для вывода
+echo %~1
+echo %~1 >> "!report_file!"
+exit /b
+
+REM ============================================================================
+REM ИНИЦИАЛИЗАЦИЯ И ОЧИСТКА
+REM ============================================================================
+:init
+REM Очистка переменных перед началом работы
+set "computer_name="
+set "os_version="
+set "installed_date="
+set "cpu_info="
+set "ram_info="
+set "apps_list="
+
+REM Удаление старых файлов отчета и временных файлов
+if exist "!report_file!" del "!report_file!"
+if exist "!temp_apps_file!" del "!temp_apps_file!"
+
+call :log "================================================================================"
+call :log "АУДИТ СИСТЕМЫ И ПРОВЕРКА ПРОГРАММНОГО ОБЕСПЕЧЕНИЯ"
+call :log "Дата и время: %date% %time%"
+call :log "================================================================================"
+call :log ""
+
+goto collect_data
+
+REM ============================================================================
+REM СБОР СИСТЕМНОЙ ИНФОРМАЦИИ
+REM ============================================================================
+:collect_data
+call :log "--- ЭТАП 1: Сбор системной информации ---"
+
+REM Получение имени компьютера
+for /f "tokens=*" %%A in ('hostname') do set "computer_name=%%A"
+if not defined computer_name (
+    call :log "ОШИБКА: Не удалось получить имя компьютера"
+) else (
+    call :log "Имя компьютера: !computer_name!"
+)
+
+REM Получение версии ОС (попытка через wmic, если недоступно - PowerShell)
+call :get_os_version
+
+REM Получение информации о процессоре
+call :get_cpu_info
+
+REM Получение информации об оперативной памяти
+call :get_ram_info
+
+call :log ""
+goto get_installed_apps
+
+REM ============================================================================
+REM ПОЛУЧЕНИЕ ВЕРСИИ ОС
+REM ============================================================================
+:get_os_version
+REM Первая попытка - через wmic (для старых версий Windows)
+for /f "tokens=*" %%A in ('wmic os get caption 2^>nul ^| findstr /v "^$"') do (
+    set "os_version=%%A"
+    goto os_version_ok
+)
+
+REM Если wmic недоступна (Windows 11), используем PowerShell
+for /f "tokens=*" %%A in ('powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).Caption" 2^>nul') do (
+    set "os_version=%%A"
+    goto os_version_ok
+)
+
+set "os_version=Не удалось определить"
+
+:os_version_ok
+call :log "Операционная система: !os_version!"
+exit /b
+
+REM ============================================================================
+REM ПОЛУЧЕНИЕ ИНФОРМАЦИИ О ПРОЦЕССОРЕ
+REM ============================================================================
+:get_cpu_info
+for /f "tokens=2 delims==" %%A in ('wmic cpu get name /format:list 2^>nul ^| findstr Name') do (
+    set "cpu_info=%%A"
+    goto cpu_ok
+)
+
+for /f "tokens=*" %%A in ('powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name" 2^>nul') do (
+    set "cpu_info=%%A"
+    goto cpu_ok
+)
+
+set "cpu_info=Не удалось определить"
+
+:cpu_ok
+call :log "Процессор: !cpu_info!"
+exit /b
+
+REM ============================================================================
+REM ПОЛУЧЕНИЕ ИНФОРМАЦИИ ОБ ОПЕРАТИВНОЙ ПАМЯТИ
+REM ============================================================================
+:get_ram_info
+for /f "tokens=2 delims==" %%A in ('wmic computersystem get totalphysicalmemory /format:list 2^>nul ^| findstr Memory') do (
+    set /a ram_mb=%%A/1048576
+    set "ram_info=!ram_mb! МБ"
+    goto ram_ok
+)
+
+for /f "tokens=*" %%A in ('powershell -NoProfile -Command "([math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB)) + ' ГБ'" 2^>nul') do (
+    set "ram_info=%%A"
+    goto ram_ok
+)
+
+set "ram_info=Не удалось определить"
+
+:ram_ok
+call :log "Оперативная память: !ram_info!"
+exit /b
+
+REM ============================================================================
+REM ПОЛУЧЕНИЕ СПИСКА УСТАНОВЛЕННЫХ ПРОГРАММ
+REM ============================================================================
+:get_installed_apps
+call :log ""
+call :log "--- ЭТАП 2: Получение списка установленных программ ---"
+call :log "Опрос реестра..."
+
+REM Опрос 64-битных программ
+reg query "HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall" /s 2>nul | findstr "DisplayName" | for /f "tokens=3*" %%A in ('findstr DisplayName') do (
+    echo %%A %%B >> "!temp_apps_file!"
+)
+
+REM Опрос 32-битных программ
+reg query "HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall" /s 2>nul | findstr "DisplayName" | for /f "tokens=3*" %%A in ('findstr DisplayName') do (
+    echo %%A %%B >> "!temp_apps_file!"
+)
+
+REM Проверка, получены ли данные
+if not exist "!temp_apps_file!" (
+    call :log "ОШИБКА: Не удалось получить список программ"
+    goto analysis
+)
+
+for /f "tokens=*" %%A in ('find /c /v "" "!temp_apps_file!"') do set app_count=%%A
+call :log "Найдено программ в реестре: !app_count!"
+call :log ""
+
+goto analysis
+
+REM ============================================================================
+REM АНАЛИЗ ПО И ФОРМИРОВАНИЕ РЕКОМЕНДАЦИЙ
+REM ============================================================================
+:analysis
+call :log "--- ЭТАП 3: Анализ программного обеспечения ---"
+call :log ""
+
+call :log "=== ПРОВЕРКА БАЗОВОГО ПРОГРАММНОГО ОБЕСПЕЧЕНИЯ ==="
+call :check_base_software
+
+call :log ""
+call :log "=== ПРОВЕРКА ИЗЛИШНЕГО ПРОГРАММНОГО ОБЕСПЕЧЕНИЯ ==="
+call :check_extra_software
+
+goto summary
+
+REM ============================================================================
+REM ПРОВЕРКА БАЗОВОГО ПО
+REM ============================================================================
+:check_base_software
+REM Категория: Текстовый редактор / Офисный пакет
+call :check_app "Microsoft Office" "Офисный пакет" "рекомендуется установить Microsoft Office или LibreOffice"
+call :check_app "LibreOffice" "Офисный пакет" "рекомендуется установить Microsoft Office или LibreOffice"
+call :check_app "OpenOffice" "Офисный пакет" "рекомендуется установить Microsoft Office или LibreOffice"
+
+REM Категория: Браузер
+call :check_app "Google Chrome" "Браузер" "рекомендуется установить Google Chrome, Mozilla Firefox или Microsoft Edge"
+call :check_app "Mozilla Firefox" "Браузер" "рекомендуется установить Google Chrome, Mozilla Firefox или Microsoft Edge"
+call :check_app "Microsoft Edge" "Браузер" "рекомендуется установить Google Chrome, Mozilla Firefox или Microsoft Edge"
+
+REM Категория: PDF-ридер
+call :check_app "Adobe Reader" "PDF-ридер" "рекомендуется установить Adobe Reader или использовать встроенный просмотр"
+call :check_app "Adobe Acrobat" "PDF-ридер" "рекомендуется установить Adobe Reader или использовать встроенный просмотр"
+
+REM Категория: Архиватор
+call :check_app "7-Zip" "Архиватор" "рекомендуется установить 7-Zip"
+call :check_app "WinRAR" "Архиватор" "рекомендуется установить 7-Zip"
+call :check_app "WinZip" "Архиватор" "рекомендуется установить 7-Zip"
+
+REM Категория: Антивирус
+call :check_app "Windows Defender" "Антивирус" "убедитесь, что антивирус включен (Windows Defender встроен в систему)"
+call :check_app "Kaspersky" "Антивирус" "убедитесь, что антивирус включен"
+call :check_app "Avast" "Антивирус" "убедитесь, что антивирус включен"
+call :check_app "AVG" "Антивирус" "убедитесь, что антивирус включен"
+
+exit /b
+
+REM ============================================================================
+REM ПРОВЕРКА ИЗЛИШНЕГО ПО
+REM ============================================================================
+:check_extra_software
+call :log ""
+call :log "--- Проверка игрового ПО и клиентов ---"
+call :check_extra_app "Steam" "Игровая платформа" "проверьте необходимость использования"
+call :check_extra_app "Epic Games Launcher" "Игровая платформа" "проверьте необходимость использования"
+call :check_extra_app "GOG Galaxy" "Игровая платформа" "проверьте необходимость использования"
+
+call :log ""
+call :log "--- Проверка торрент-клиентов ---"
+call :check_extra_app "uTorrent" "Торрент-клиент" "проверьте необходимость использования"
+call :check_extra_app "qBittorrent" "Торрент-клиент" "проверьте необходимость использования"
+call :check_extra_app "BitTorrent" "Торрент-клиент" "проверьте необходимость использования"
+
+call :log ""
+call :log "--- Проверка личных мессенджеров ---"
+call :check_extra_app "Discord" "Мессенджер (может быть рабочим инструментом)" "проверьте необходимость использования"
+call :check_extra_app "Telegram" "Мессенджер (может быть рабочим инструментом)" "проверьте необходимость использования"
+call :check_extra_app "WhatsApp" "Мессенджер (может быть рабочим инструментом)" "проверьте необходимость использования"
+call :check_extra_app "Viber" "Мессенджер (может быть рабочным инструментом)" "проверьте необходимость использования"
+
+call :log ""
+call :log "--- Проверка развлекательных приложений ---"
+call :check_extra_app "Wallpaper Engine" "Развлекательное приложение" "проверьте необходимость использования"
+call :check_extra_app "OBS Studio" "Развлекательное приложение (может быть рабочим инструментом)" "проверьте необходимость использования"
+
+exit /b
+
+REM ============================================================================
+REM ПРОВЕРКА НАЛИЧИЯ ПРИЛОЖЕНИЯ
+REM ============================================================================
+:check_app
+REM Параметры: %1 - имя приложения, %2 - категория, %3 - рекомендация
+setlocal enabledelayedexpansion
+set "app_name=%~1"
+set "category=%~2"
+set "recommendation=%~3"
+
+REM Проверка наличия приложения в файле (без учета регистра)
+findstr /i "!app_name!" "!temp_apps_file!" >nul 2>&1
+if errorlevel 1 (
+    call :log "❌ Не найдено: !category! - !recommendation!"
+    set /a recommendations_count+=1
+) else (
+    call :log "✓ Найдено: !category! (!app_name!)"
+    set /a base_apps_found+=1
+)
+endlocal
+exit /b
+
+REM ============================================================================
+REM ПРОВЕРКА ИЗЛИШНЕГО ПО
+REM ============================================================================
+:check_extra_app
+REM Параметры: %1 - имя приложения, %2 - категория, %3 - рекомендация
+setlocal enabledelayedexpansion
+set "app_name=%~1"
+set "category=%~2"
+set "recommendation=%~3"
+
+REM Проверка наличия приложения в файле (без учета регистра)
+findstr /i "!app_name!" "!temp_apps_file!" >nul 2>&1
+if errorlevel 1 (
+    call :log "   - !app_name! не установлен"
+) else (
+    call :log "⚠️  Обнаружено: !app_name! (!category!)"
+    call :log "   Рекомендация: !recommendation!"
+    set /a extra_apps_found+=1
+    set /a recommendations_count+=1
+)
+endlocal
+exit /b
+
+REM ============================================================================
+REM ИТОГОВЫЙ ОТЧЕТ
+REM ============================================================================
+:summary
+call :log ""
+call :log "================================================================================"
+call :log "ИТОГОВЫЙ ОТЧЕТ"
+call :log "================================================================================"
+call :log "Найдено необходимых компонентов: !base_apps_found!"
+call :log "Обнаружено потенциально излишних программ: !extra_apps_found!"
+call :log "Всего рекомендаций: !recommendations_count!"
+call :log "Файл отчета сохранен: %cd%\!report_file!"
+call :log ""
+
+echo.
+echo Аудит завершен. Отчет сохранен в файл: !report_file!
+echo.
+
+goto cleanup
+
+REM ============================================================================
+REM ОЧИСТКА ВРЕМЕННЫХ ФАЙЛОВ
+REM ============================================================================
+:cleanup
+if exist "!temp_apps_file!" (
+    del "!temp_apps_file!"
+    call :log "Временные файлы удалены."
+)
+
+call :log ""
+call :log "================================================================================"
+call :log "Завершено: %date% %time%"
+call :log "================================================================================"
+
+endlocal
+pause
